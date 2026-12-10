@@ -1,0 +1,31 @@
+# Mirrors daily contribution COUNTS from a source account (e.g. work) onto this
+# account as empty, backdated commits. No code is copied.
+name: mirror-contributions
+on:
+  schedule: [{ cron: "0 3 * * *" }]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}   # PAT of the SOURCE account (read:user)
+          NAME: ${{ vars.MIRROR_NAME }}           # this account's name
+          EMAIL: ${{ vars.MIRROR_EMAIL }}         # a verified email on THIS account
+        run: |
+          gh api graphql -f query='{viewer{contributionsCollection{contributionCalendar{weeks{contributionDays{date contributionCount}}}}}}' \
+            --jq '.data.viewer.contributionsCollection.contributionCalendar.weeks[].contributionDays[] | select(.contributionCount>0) | "\(.date) \(.contributionCount)"' > "$RUNNER_TEMP/days"
+          git config user.name "$NAME"
+          git config user.email "$EMAIL"
+          # Top up each day to the source's count; already-mirrored commits are skipped, so reruns are safe.
+          while read -r d n; do
+            have=$(git log --format=%ad --date=short | grep -c "^$d$" || true)
+            for ((i=have; i<n; i++)); do
+              GIT_AUTHOR_DATE="${d}T12:00:00Z" GIT_COMMITTER_DATE="${d}T12:00:00Z" git commit --allow-empty -qm "mirror $d"
+            done
+          done < "$RUNNER_TEMP/days"
+          git push
